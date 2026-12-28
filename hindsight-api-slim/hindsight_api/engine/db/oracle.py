@@ -1561,10 +1561,18 @@ class OracleBackend(DatabaseBackend):
 
         pool_kwargs: dict[str, Any] = {"min": min_size, "max": max_size, "stmtcachesize": statement_cache_size}
         pool_kwargs.update(_oracle_connect_params(dsn))
+        # HINDSIGHT_API_DB_ACQUIRE_TIMEOUT maps to how long pool.acquire() may wait
+        # for a free connection (#7830). Unlike asyncpg, oracledb configures this on
+        # the pool via getmode/wait_timeout (milliseconds), not per acquire().
+        if acquire_timeout > 0:
+            pool_kwargs["getmode"] = oracledb.POOL_GETMODE_TIMEDWAIT
+            pool_kwargs["wait_timeout"] = int(acquire_timeout * 1000)
 
         self._pool = oracledb.create_pool_async(**pool_kwargs, session_callback=_disable_parallel_dml)
 
-        logger.info(f"Oracle pool created (min={min_size}, max={max_size})")
+        logger.info(
+            f"Oracle pool created (min={min_size}, max={max_size}, acquire_timeout={acquire_timeout}s)"
+        )
 
     async def shutdown(self) -> None:
         # Drop the reference before awaiting close() so is_ready flips False for

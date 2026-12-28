@@ -89,3 +89,65 @@ async def test_zero_restores_the_unbounded_wait():
         pass
 
     assert pool.acquire_kwargs == [{"timeout": None}]
+
+
+# ---------------------------------------------------------------------------
+# Oracle (#7830): acquire_timeout must reach create_pool_async, not be dropped
+# ---------------------------------------------------------------------------
+
+import oracledb
+
+
+class _FakeOraclePool:
+    async def close(self, force: bool = False) -> None:
+        pass
+
+
+@pytest.fixture
+def _patch_oracle_create_pool(monkeypatch):
+    """Record kwargs passed to oracledb.create_pool_async during initialize()."""
+    from hindsight_api.engine.db import oracle as oracle_mod
+
+    captured: list[dict] = []
+
+    def fake_create_pool_async(**kwargs):
+        captured.append(kwargs)
+        return _FakeOraclePool()
+
+    monkeypatch.setattr(oracledb, "create_pool_async", fake_create_pool_async)
+    monkeypatch.setattr(oracle_mod, "_import_oracledb", lambda: oracledb)
+
+    return captured, oracle_mod
+
+
+@pytest.mark.asyncio
+async def test_oracle_initialize_passes_timed_wait_to_create_pool(_patch_oracle_create_pool):
+    captured, oracle_mod = _patch_oracle_create_pool
+    backend = oracle_mod.OracleBackend()
+    await backend.initialize(
+        "oracle://user:pass@localhost:1521/FREEPDB1",
+        min_size=1,
+        max_size=1,
+        acquire_timeout=2,
+    )
+
+    assert len(captured) == 1
+    assert captured[0]["getmode"] == oracledb.POOL_GETMODE_TIMEDWAIT
+    assert captured[0]["wait_timeout"] == 2000
+
+
+@pytest.mark.asyncio
+async def test_oracle_initialize_zero_skips_timed_wait(_patch_oracle_create_pool):
+    """0 is the documented escape hatch: wait for a free connection indefinitely."""
+    captured, oracle_mod = _patch_oracle_create_pool
+    backend = oracle_mod.OracleBackend()
+    await backend.initialize(
+        "oracle://user:pass@localhost:1521/FREEPDB1",
+        min_size=1,
+        max_size=1,
+        acquire_timeout=0,
+    )
+
+    assert len(captured) == 1
+    assert "getmode" not in captured[0]
+    assert "wait_timeout" not in captured[0]
